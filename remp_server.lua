@@ -1,7 +1,7 @@
 app.reconfig_packs({"remp"}, {})
 app.load_content()
 
-local server_config = require "remp:server_config"
+local server_config = require "remp:server/config"
 local config = server_config:load_or_create()
 if not config then
     return
@@ -21,9 +21,9 @@ local remp     = require "remp:remp"
 local util     = require "remp:util"
 local packets  = require "remp:packets"
 local accounts = require "remp:accounts"
-local chunks   = require "remp:server_chunks"
-local login    = require "remp:server_login"
-local clients  = require "remp:server_clients"
+local chunks   = require "remp:server/chunks"
+local login    = require "remp:server/login"
+local clients  = require "remp:server/clients"
 
 chunks:load()
 accounts:load()
