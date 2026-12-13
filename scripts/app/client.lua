@@ -3,6 +3,7 @@ app.load_content()
 
 local remp = require "remp:remp"
 local client_setup = require "remp:client/setup"
+local handshake = require "remp:client/handshake"
 
 local status, conn = client_setup.connect(app)
 if status == nil then
@@ -27,74 +28,9 @@ if not status then
     return
 end
 
-local util        = require "remp:util"
-local remp_client = require "remp:client"
-remp_client:init()
-
-local server_uuid = conn.server_uuid
-
-local function perform_players(data)
-    for _, pdata in ipairs(data) do
-        local pid = pdata[1]
-        if pdata[2] then
-            player.create("", pid)
-            player.set_name(pid, pdata[3])
-
-            local x, y, z = unpack(pdata[4])
-            if not (math.abs(x) < 0.001 and 
-                    math.abs(z) < 0.001 and math.abs(y-100) < 0.001) then
-                player.set_pos(pid, x, y, z)
-            end
-            player.set_rot(pid, unpack(pdata[5]))
-            player.set_loading_chunks(pid, false)
-        else
-            player.delete(pid)
-        end
-    end
-end
-
-local local_player
-local chunks_data = {}
-while conn.socket:is_alive() do
-    local opcode, data = conn:recvWait(5)
-    if not opcode then
-        return gui.alert("Connection refused", leave_to_menu)
-    end
-    if opcode == remp.OPCODE_WORLD then
-        local generator, seed, packs, pid, uuid, daytime = unpack(data)
-        remp_client:save_login(server_uuid, uuid)
-
-        conn.pid = pid
-        local_player = pid
-
-        app.reset_content()
-        app.config_packs(packs)
-        app.load_content()
-
-        app.new_world("", tostring(seed), generator, pid)
-        player.set_loading_chunks(pid, false)
-        time.post_runnable(function ()
-            world.set_day_time(daytime)
-        end)
-    elseif opcode == remp.OPCODE_CHUNK then
-        table.insert(chunks_data, data)
-        remp_client:mark_chunk_loaded(util.get_chunk(data[1], data[2]))
-    elseif opcode == remp.OPCODE_PLAYERS then
-        perform_players(data)
-        player.set_loading_chunks(local_player, true)
-        break
-    elseif opcode == remp.OPCODE_DISCONNECT then
-        gui.alert("Connection refused: "..data[1], leave_to_menu)
-        return
-    else
-        debug.warning(
-            string.format("unhandled packet %s %s", opcode, json.tostring(data)))
-    end
-    app.tick()
-end
-
-if not world.is_open() then
-    gui.alert("Connection refused", leave_to_menu)
+status, chunks_data = pcall(handshake.run, handshake, app, conn)
+if not status then
+    gui.alert(chunks_data, leave_to_menu)
     return
 end
 
@@ -106,9 +42,10 @@ gui_util.add_page_dispatcher(function(name, args)
 end)
 
 -- modules will reset on world load
-util  = require "remp:util"
+util = require "remp:util"
 remp_client = require "remp:client"
 remp_client:init(conn)
+handshake = require "remp:client/handshake"
 
 local ping_id = 0
 local last_ping = 0
@@ -175,7 +112,7 @@ while conn.socket:is_alive() do
             if world.is_open() then
                 hud.pause()
             end
-            gui.alert(gui.str("Connection refused: "..data[1]), client_setup.leave_to_menu)
+            gui.alert(gui.str("Connection refused: "..data[1]), leave_to_menu)
             return
         elseif opcode == remp.OPCODE_MOVEMENT then
             local pid = data[1]
@@ -187,7 +124,7 @@ while conn.socket:is_alive() do
                 entity.skeleton:set_interpolated(true)
             end
         elseif opcode == remp.OPCODE_PLAYERS then
-            perform_players(data)
+            handshake:perform_players(data)
         elseif opcode == remp.OPCODE_BLOCK_EVENT then
             local pid = data[1]
             local x, y, z = data[2], data[3], data[4]
@@ -225,6 +162,7 @@ while conn.socket:is_alive() do
                 string.format("unhandled packet %s %s", opcode, json.tostring(data)))
         end
     end
+
     if world_co then
         local success, err = coroutine.resume(world_co)
         if not success then
