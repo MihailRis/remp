@@ -4,9 +4,8 @@ app.load_content()
 local remp = require "remp:remp"
 local client_setup = require "remp:client/setup"
 
-local connect = client_setup.request_connect_info(app)
-if not connect then
-    app.reset_content()
+local status, conn = client_setup.connect(app)
+if status == nil then
     return
 end
 
@@ -22,7 +21,6 @@ local function leave_to_menu()
     end)
 end
 
-local status, conn = client_setup.connect_to_server(app, connect)
 if not status then
     debug.error("Connection error: "..conn)
     gui.alert("Connection error: "..conn, leave_to_menu)
@@ -177,7 +175,7 @@ while conn.socket:is_alive() do
             if world.is_open() then
                 hud.pause()
             end
-            gui.alert(gui.str("Connection refused: "..data[1]), leave_to_menu)
+            gui.alert(gui.str("Connection refused: "..data[1]), client_setup.leave_to_menu)
             return
         elseif opcode == remp.OPCODE_MOVEMENT then
             local pid = data[1]

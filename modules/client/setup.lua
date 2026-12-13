@@ -3,9 +3,9 @@ local packets = require "remp:packets"
 local remp_client = require "remp:client"
 
 local logger = debug.Logger()
-local this = {}
+local M = {}
 
-function this.request_connect_info(app)
+function M.request_connect_info(app)
     local connect = session.get('remp:client')
     if vc.get_project_arg("remp-address") then
         connect.ip = vc.get_project_arg("remp-address")
@@ -46,7 +46,21 @@ local function init_connection(socket, config)
     return true, conn
 end
 
-function this.connect_to_server(app, config)
+function M.connect(app)
+    local config = M.request_connect_info(app)
+    if not config then
+        app.reset_content()
+        return nil
+    end
+
+    local status, conn = M.connect_to_server(app, config)
+    if not status then
+        return false, conn
+    end
+    return true, conn
+end
+
+function M.connect_to_server(app, config)
     menu.page = "connecting"
 
     local state = "connecting"
@@ -68,4 +82,4 @@ function this.connect_to_server(app, config)
     return init_connection(socket, config)
 end
 
-return this
+return M
