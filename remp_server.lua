@@ -11,12 +11,12 @@ local server_world = require "remp:server/world"
 server_world:prepare(config)
 
 local remp     = require "remp:remp"
-local util     = require "remp:util"
 local packets  = require "remp:packets"
 local accounts = require "remp:accounts"
 local chunks   = require "remp:server/chunks"
 local login    = require "remp:server/login"
 local clients  = require "remp:server/clients"
+local world_handler = require "remp:server/world_handler"
 
 chunks:load()
 accounts:load()
@@ -30,65 +30,6 @@ events.on("remp:save_world", function ()
     chunks:save()
     accounts:save()
 end)
-
-local function send_initial_world_data(conn)
-    server_world:send_initial(conn, config, chunks, clients)
-end
-
-local function client_world_loop(conn)
-    local max_packets_per_tick = 20
-    while conn:isAlive() do
-        if (conn:available() or 0) > config.max_client_load then
-            conn:disconnect(remp.ERR_OVERLOAD)
-            break
-        end
-        for i=1,max_packets_per_tick do
-            local opcode, object = conn:recv()
-            if not opcode then
-                break
-            end
-            if opcode == remp.OPCODE_CHAT then
-                local full_msg = "**"..conn.full_username..":** "..object[1]
-                clients:broadcast(remp.OPCODE_CHAT, {full_msg})
-            elseif opcode == remp.OPCODE_LEAVE then
-                conn:close()
-                return
-            elseif opcode == remp.OPCODE_MOVEMENT then
-                player.set_pos(conn.pid, unpack(object[1]))
-                player.set_rot(conn.pid, unpack(object[2]))
-                clients:broadcast(remp.OPCODE_MOVEMENT, {
-                    conn.pid, object[1], object[2],
-                }, conn.uuid)
-            elseif opcode == remp.OPCODE_BLOCK_EVENT then
-                local x, z = object[1], object[3]
-                local cx, cz = util.get_chunk(x, z)
-                chunks:mark_dirty(cx, cz)
-                clients:broadcast(remp.OPCODE_BLOCK_EVENT, {
-                    conn.pid, unpack(object),
-                }, conn.uuid)
-            elseif opcode == remp.OPCODE_CHUNK then
-                local cx, cz = object[1], object[2]
-                if object[3] then
-                    chunks:store(cx, cz, object[3])
-                else
-                    chunks:mark_cancelled(cx, cz)
-                end
-            elseif opcode == remp.OPCODE_COMMAND then
-                -- FIXME
-                -- local text = object[1]
-                -- console.set("player", conn.pid)
-                -- local status, result = pcall(console.execute, text)
-                -- if result then
-                --     conn:send(remp.OPCODE_CHAT, {result})
-                -- end
-            elseif opcode == remp.OPCODE_PING then
-                local id = object[1]
-                conn:send(remp.OPCODE_PING, {id})
-            end
-        end
-        coroutine.yield()
-    end
-end
 
 local function on_client_disconnect(conn)
     login:on_disconnect(conn, function()
@@ -110,18 +51,18 @@ local server = network.tcp_open(config.port, function (socket)
     })
     conn.co = coroutine.create(function()
         local logged_in = login:accept_join(conn, clients.clients, function()
-            send_initial_world_data(conn)
+            server_world:send_initial(conn, config, chunks, clients)
             clients:on_join(conn)
         end)
         if not logged_in then
             return
         end
-        client_world_loop(conn)
+        world_handler:run(conn, config, clients, chunks)
     end)
     table.insert(clients.clients, conn)
 end)
 
-local dead = {}
+local dead_clients = {}
 -- Main loop
 while true do -- stop the server with SIGTERM (kill or systemctl stop)
     for i, client in ipairs(clients.clients) do
@@ -129,16 +70,16 @@ while true do -- stop the server with SIGTERM (kill or systemctl stop)
         if not success then
             debug.error("client coroutine error: "..err)
             client:disconnect(remp.ERR_INTERNAL)
-            table.insert(dead, i)
+            table.insert(dead_clients, i)
         end
         if not client:isAlive() then
-            table.insert(dead, i)
+            table.insert(dead_clients, i)
             goto continue
         end
         ::continue::
     end
-    for i = #dead, 1, -1 do
-        local index = dead[i]
+    for i = #dead_clients, 1, -1 do
+        local index = dead_clients[i]
         local client = clients.clients[index]
         table.remove(clients.clients, index)
         if client and client.full_username then
@@ -146,8 +87,8 @@ while true do -- stop the server with SIGTERM (kill or systemctl stop)
         end
         app.save_world()
     end
-    if #dead > 0 then
-        dead = {}
+    if #dead_clients > 0 then
+        dead_clients = {}
     end
     app.tick()
 end
