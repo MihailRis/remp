@@ -7,15 +7,8 @@ if not config then
     return
 end
 
--- Preparing the world
-if world.exists(config.world_name) then
-    app.open_world(config.world_name)
-else
-    table.insert(config.content, "remp")
-    app.reconfig_packs(config.content, {})
-    app.new_world(config.world_name, config.world_seed, config.generator)
-    app.save_world()
-end
+local server_world = require "remp:server/world"
+server_world:prepare(config)
 
 local remp     = require "remp:remp"
 local util     = require "remp:util"
@@ -39,24 +32,7 @@ events.on("remp:save_world", function ()
 end)
 
 local function send_initial_world_data(conn)
-    conn:send(remp.OPCODE_WORLD, {
-        world.get_generator(),
-        world.get_seed(),
-        pack.get_installed(),
-        conn.pid,
-        conn.uuid,
-        world.get_day_time()
-    })
-    chunks:send_initial(
-        conn,
-        config.max_chunk_request_attempts,
-        function(except_uuid)
-            return clients:random_client(except_uuid)
-        end,
-        clients.clients
-    )
-
-    conn:send(remp.OPCODE_PLAYERS, clients:get_players_data())
+    server_world:send_initial(conn, config, chunks, clients)
 end
 
 local function client_world_loop(conn)
