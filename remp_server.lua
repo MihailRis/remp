@@ -1,26 +1,10 @@
-local DEFAULTS_STR = [[
-# REMP server configuration
-port=60019
-world_name="server"
-world_seed="2025"
-generator="core:default"
-max_client_load=1e4
-max_chunk_request_attempts=10
-content=["base"]
-]]
-local DEFAULTS = toml.parse(DEFAULTS_STR)
+app.reconfig_packs({"remp"}, {})
+app.load_content()
 
--- Loading configuration
-local config
-
-local config_file = pack.shared_file("remp", "config.toml")
-if not file.exists(config_file) then
-    file.write(config_file, DEFAULTS_STR)
-    print("\nConfiguration generated. See "..string.escape(config_file).."\n")
+local server_config = require "remp:server_config"
+local config = server_config:load_or_create()
+if not config then
     return
-else
-    local readconfig = toml.parse(file.read(config_file))
-    config = setmetatable(readconfig, {__index=DEFAULTS})
 end
 
 -- Preparing the world
