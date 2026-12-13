@@ -88,63 +88,6 @@ local function random_client(except_uuid)
     end
 end
 
-local function request_chunk(client, chunkid, x, z)
-    client:send(remp.OPCODE_REQUEST_CHUNK, {x, z})
-    for i=1,20 do
-        coroutine.yield()
-        -- client have been disconnected
-        if not table.has(clients, client) or chunks:is_ok() or chunks:is_cancelled() then
-            break
-        end
-    end
-end
-
-local function send_requests(conn, sent, requests, client_supplier)
-    for chunkid, status in pairs(chunks:get_modified_chunks()) do
-        if table.has(sent, chunkid) then
-            goto continue
-        end
-        local x, z = util.chunk_from_id(chunkid)
-        local data = chunks:get_data(chunkid)
-        if status == chunks.STATUS_OK then
-            conn:send(remp.OPCODE_CHUNK, {x, z, data})
-            table.insert(sent, chunkid)
-        else
-            local client = client_supplier(conn.uuid)
-            if client then
-                local co = coroutine.create(request_chunk)
-                coroutine.resume(co, client, chunkid, x, z)
-                table.insert(requests, {chunkid, co})
-            else
-                if data ~= nil then
-                    conn:send(remp.OPCODE_CHUNK, {x, z, data})
-                end
-            end
-        end
-        ::continue::
-    end
-end
-
-local function wait_requests(requests)
-    while #requests > 0 do
-        coroutine.yield()
-        local remaining = {}
-        for _, request in ipairs(requests) do
-            local chunkid, co = unpack(request)
-            if coroutine.status(co) ~= "dead" then
-                local success, err = coroutine.resume(co)
-                if not success then
-                    debug.error("chunk request error: "..err)
-                else
-                    table.insert(remaining, {chunkid, co})
-                end
-            end
-            ::continue::
-        end
-        requests = remaining
-    end
-end
-
 local function send_initial_world_data(conn)
     conn:send(remp.OPCODE_WORLD, {
         world.get_generator(),
@@ -154,31 +97,12 @@ local function send_initial_world_data(conn)
         conn.uuid,
         world.get_day_time()
     })
-    local total_required = table.count_pairs(chunks:get_modified_chunks())
-    local sent = {}
-    local requests = {}
-    local max_attemps = config.max_chunk_request_attempts
-    local attempts = max_attemps
-    while attempts > 0 do
-        if #sent == total_required then
-            debug.log(string.format("all %s chunks are sent", total_required))
-            break
-        end
-        send_requests(conn, sent, requests, random_client)
-        debug.log(string.format(
-            "attempt #%s -> sent %s chunk requests",
-            (max_attemps-attempts), #requests))
-
-        wait_requests(requests)
-        attempts = attempts - 1
-    end
-
-    if #sent < total_required then
-        send_requests(conn, sent, requests, function() return end)
-        debug.log(string.format(
-            "sending rest saved chunks -> sent %s chunk requests", #requests))
-        wait_requests(requests)
-    end
+    chunks:send_initial(
+        conn,
+        config.max_chunk_request_attempts,
+        random_client,
+        clients
+    )
 
     local players_data = {}
     for _, client in ipairs(clients) do
