@@ -22,6 +22,7 @@ local util     = require "remp:util"
 local packets  = require "remp:packets"
 local accounts = require "remp:accounts"
 local chunks   = require "remp:server_chunks"
+local login    = require "remp:server_login"
 
 chunks:load()
 accounts:load()
@@ -60,22 +61,6 @@ console.add_command(
     end
 )
 
-local function create_account()
-    local pid = player.create("")
-    player.set_loading_chunks(pid, false)
-    return accounts:create(pid)
-end
-
-local function create_player_data(client)
-    return {
-        client.pid,
-        true, -- spawn
-        client.full_username,
-        {player.get_pos(client.pid)},
-        {player.get_rot(client.pid)}
-    }
-end
-
 local function random_client(except_uuid)
     if #clients == 0 or (#clients == 1 and clients[1].uuid == except_uuid) then
         return nil
@@ -107,38 +92,16 @@ local function send_initial_world_data(conn)
     local players_data = {}
     for _, client in ipairs(clients) do
         if client.pid and client.full_username then
-            table.insert(players_data, create_player_data(client))
+            table.insert(players_data, {
+                client.pid,
+                true, -- spawn
+                client.full_username,
+                {player.get_pos(client.pid)},
+                {player.get_rot(client.pid)}
+            })
         end
     end
     conn:send(remp.OPCODE_PLAYERS, players_data)
-end
-
-local function log_in(conn)
-    if conn.uuid == nil then
-        conn.uuid = create_account()
-    elseif not accounts:exists(conn.uuid) then
-        debug.log("attempt to join as non-existing account "..conn.uuid)
-        conn:disconnect(remp.ERR_NO_ACCOUNT)
-        return false
-    elseif accounts:is_banned(conn.uuid) then
-        debug.log("attempt to join as banned account "..conn.uuid)
-        conn:disconnect(remp.ERR_BANNED)
-        return false
-    end
-    for _, client in ipairs(clients) do
-        if client.uuid == conn.uuid and client.addressStr ~= conn.addressStr then
-            debug.log("attempt to join as already logged-in user "..conn.uuid)
-            conn:disconnect(remp.ERR_ALREADY_ONLINE)
-            return false
-        end
-    end
-    conn.pid = accounts:on_login(conn.uuid, conn.username)
-    conn.full_username = string.format("%s[%s]", conn.username, conn.pid)
-    send_initial_world_data(conn)
-    player.set_name(conn.pid, conn.full_username)
-    broadcast(remp.OPCODE_CHAT, {"**"..get_player_name(conn.pid).." joined the game**"})
-    broadcast(remp.OPCODE_PLAYERS, {create_player_data(conn)}, conn.uuid)
-    return true
 end
 
 local function client_world_loop(conn)
@@ -197,11 +160,12 @@ local function client_world_loop(conn)
 end
 
 local function on_client_disconnect(conn)
-    accounts:on_logout(conn.uuid)
-    broadcast(remp.OPCODE_CHAT, {
-        "**"..get_player_name(conn.pid).." left the game**"
-    })
-    broadcast(remp.OPCODE_PLAYERS, {{conn.pid, false}}, conn.uuid)
+    login:on_disconnect(conn, function()
+        broadcast(remp.OPCODE_CHAT, {
+            "**"..get_player_name(conn.pid).." left the game**"
+        })
+        broadcast(remp.OPCODE_PLAYERS, {{conn.pid, false}}, conn.uuid)
+    end)
 end
 
 -- Open a server
@@ -217,12 +181,19 @@ local server = network.tcp_open(config.port, function (socket)
         uuid=accounts.server_uuid
     })
     conn.co = coroutine.create(function()
-        local opcode, object = conn:recvWait()
-        if opcode ~= remp.OPCODE_JOIN then conn:close() return end
-
-        conn.uuid = object.uuid
-        conn.username = object.username
-        if not log_in(conn) then
+        local logged_in = login:accept_join(conn, clients, function()
+            send_initial_world_data(conn)
+            player.set_name(conn.pid, conn.full_username)
+            broadcast(remp.OPCODE_CHAT, {"**"..get_player_name(conn.pid).." joined the game**"})
+            broadcast(remp.OPCODE_PLAYERS, {{
+                conn.pid,
+                true,
+                conn.full_username,
+                {player.get_pos(conn.pid)},
+                {player.get_rot(conn.pid)}
+            }}, conn.uuid)
+        end)
+        if not logged_in then
             return
         end
         client_world_loop(conn)
