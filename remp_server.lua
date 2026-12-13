@@ -23,6 +23,7 @@ local packets  = require "remp:packets"
 local accounts = require "remp:accounts"
 local chunks   = require "remp:server_chunks"
 local login    = require "remp:server_login"
+local clients  = require "remp:server_clients"
 
 chunks:load()
 accounts:load()
@@ -30,48 +31,12 @@ accounts:save()
 
 local Connection = packets.Connection
 
-local clients = {}
+clients:setup_commands()
 
 events.on("remp:save_world", function ()
     chunks:save()
     accounts:save()
 end)
-
-local function broadcast(opcode, data, ignore_uuid)
-    for _, client in ipairs(clients) do
-        if client.uuid ~= ignore_uuid then
-            client:send(opcode, data)
-        end
-    end
-end
-
-local function get_player_name(pid)
-    return gui.escape_markup("md", player.get_name(pid))
-end
-
-console.add_command(
-    "chat text:str",
-    "Send chat message",
-    function (args, kwargs)
-        broadcast(remp.OPCODE_CHAT, {
-            string.format("**%s:** %s[#      ]", 
-                get_player_name(console.get("player")), args[1]
-            )
-        })
-    end
-)
-
-local function random_client(except_uuid)
-    if #clients == 0 or (#clients == 1 and clients[1].uuid == except_uuid) then
-        return nil
-    end
-    while true do
-        local client = clients[math.random(1, #clients)]
-        if client.uuid ~= except_uuid then
-            return client
-        end
-    end
-end
 
 local function send_initial_world_data(conn)
     conn:send(remp.OPCODE_WORLD, {
@@ -85,23 +50,13 @@ local function send_initial_world_data(conn)
     chunks:send_initial(
         conn,
         config.max_chunk_request_attempts,
-        random_client,
-        clients
+        function(except_uuid)
+            return clients:random_client(except_uuid)
+        end,
+        clients.clients
     )
 
-    local players_data = {}
-    for _, client in ipairs(clients) do
-        if client.pid and client.full_username then
-            table.insert(players_data, {
-                client.pid,
-                true, -- spawn
-                client.full_username,
-                {player.get_pos(client.pid)},
-                {player.get_rot(client.pid)}
-            })
-        end
-    end
-    conn:send(remp.OPCODE_PLAYERS, players_data)
+    conn:send(remp.OPCODE_PLAYERS, clients:get_players_data())
 end
 
 local function client_world_loop(conn)
@@ -118,21 +73,21 @@ local function client_world_loop(conn)
             end
             if opcode == remp.OPCODE_CHAT then
                 local full_msg = "**"..conn.full_username..":** "..object[1]
-                broadcast(remp.OPCODE_CHAT, {full_msg})
+                clients:broadcast(remp.OPCODE_CHAT, {full_msg})
             elseif opcode == remp.OPCODE_LEAVE then
                 conn:close()
                 return
             elseif opcode == remp.OPCODE_MOVEMENT then
                 player.set_pos(conn.pid, unpack(object[1]))
                 player.set_rot(conn.pid, unpack(object[2]))
-                broadcast(remp.OPCODE_MOVEMENT, {
+                clients:broadcast(remp.OPCODE_MOVEMENT, {
                     conn.pid, object[1], object[2],
                 }, conn.uuid)
             elseif opcode == remp.OPCODE_BLOCK_EVENT then
                 local x, z = object[1], object[3]
                 local cx, cz = util.get_chunk(x, z)
                 chunks:mark_dirty(cx, cz)
-                broadcast(remp.OPCODE_BLOCK_EVENT, {
+                clients:broadcast(remp.OPCODE_BLOCK_EVENT, {
                     conn.pid, unpack(object),
                 }, conn.uuid)
             elseif opcode == remp.OPCODE_CHUNK then
@@ -161,10 +116,7 @@ end
 
 local function on_client_disconnect(conn)
     login:on_disconnect(conn, function()
-        broadcast(remp.OPCODE_CHAT, {
-            "**"..get_player_name(conn.pid).." left the game**"
-        })
-        broadcast(remp.OPCODE_PLAYERS, {{conn.pid, false}}, conn.uuid)
+        clients:on_leave(conn)
     end)
 end
 
@@ -181,30 +133,22 @@ local server = network.tcp_open(config.port, function (socket)
         uuid=accounts.server_uuid
     })
     conn.co = coroutine.create(function()
-        local logged_in = login:accept_join(conn, clients, function()
+        local logged_in = login:accept_join(conn, clients.clients, function()
             send_initial_world_data(conn)
-            player.set_name(conn.pid, conn.full_username)
-            broadcast(remp.OPCODE_CHAT, {"**"..get_player_name(conn.pid).." joined the game**"})
-            broadcast(remp.OPCODE_PLAYERS, {{
-                conn.pid,
-                true,
-                conn.full_username,
-                {player.get_pos(conn.pid)},
-                {player.get_rot(conn.pid)}
-            }}, conn.uuid)
+            clients:on_join(conn)
         end)
         if not logged_in then
             return
         end
         client_world_loop(conn)
     end)
-    table.insert(clients, conn)
+    table.insert(clients.clients, conn)
 end)
 
 local dead = {}
 -- Main loop
 while true do -- stop the server with SIGTERM (kill or systemctl stop)
-    for i, client in ipairs(clients) do
+    for i, client in ipairs(clients.clients) do
         local success, err = coroutine.resume(client.co)
         if not success then
             debug.error("client coroutine error: "..err)
@@ -219,15 +163,12 @@ while true do -- stop the server with SIGTERM (kill or systemctl stop)
     end
     for i = #dead, 1, -1 do
         local index = dead[i]
-        local client = clients[index]
-        table.remove(clients, index)
+        local client = clients.clients[index]
+        table.remove(clients.clients, index)
         if client and client.full_username then
             on_client_disconnect(client)
         end
-        -- TODO: autosave
-        --if #clients == 0 then
-            app.save_world()
-        --end
+        app.save_world()
     end
     if #dead > 0 then
         dead = {}
