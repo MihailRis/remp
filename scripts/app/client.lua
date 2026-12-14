@@ -4,6 +4,7 @@ app.load_content()
 local remp = require "remp:remp"
 local client_setup = require "remp:client/setup"
 local handshake = require "remp:client/handshake"
+local players = require "remp:client/players"
 
 local status, conn = client_setup.connect(app)
 if status == nil then
@@ -45,7 +46,7 @@ end)
 util = require "remp:util"
 remp_client = require "remp:client"
 remp_client:init(conn)
-handshake = require "remp:client/handshake"
+players = require "remp:client/players"
 
 local ping_id = 0
 local last_ping = 0
@@ -124,7 +125,7 @@ while conn.socket:is_alive() do
                 entity.skeleton:set_interpolated(true)
             end
         elseif opcode == remp.OPCODE_PLAYERS then
-            handshake:perform_players(data)
+            players:apply(data)
         elseif opcode == remp.OPCODE_BLOCK_EVENT then
             local pid = data[1]
             local x, y, z = data[2], data[3], data[4]
