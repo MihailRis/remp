@@ -1,132 +1,37 @@
 app.config_packs({"remp"})
 app.load_content()
 
-local remp    = require "remp:remp"
-local packets = require "remp:packets"
+local remp = require "remp:remp"
+local client_setup = require "remp:client/setup"
+local handshake = require "remp:client/handshake"
+local players = require "remp:client/players"
 
-local connect = session.get('remp:client')
-menu.page = "server_list"
-app.sleep_until(function() return (menu.page ~= "server_list" and menu.page ~= "add_server") or connect.ip end)
-session.reset('remp:client')
-
-if not connect.ip then
-    app.reset_content()
+local status, conn = client_setup.connect(app)
+if status == nil then
     return
 end
 
 local function leave_to_menu()
-    if world.is_open() then
-        app.close_world(false)
-    else
-        app.reset_content()
-        menu:reset()
-        menu.page = "main" 
-    end
-end
-
-menu.page = "connecting"
-
-local state = "connecting"
-local status, socket = pcall(network.tcp_connect, connect.ip, connect.port, function(conn)
-    state = "connected"
-    print("Connected to server")
-end)
-if not status then
-    debug.error(socket)
-    gui.alert("Connection error: "..socket, leave_to_menu)
-    return
-end
-
-app.sleep_until(function() return state ~= "connecting" or not socket:is_alive() end)
-
-if not socket:is_alive() then
-    gui.alert("Connection refused", leave_to_menu)
-    return
-end
-
-local util        = require "remp:util"
-local remp_client = require "remp:client"
-remp_client:init()
-
-local server_uuid
-local local_player
-
-local conn = packets.Connection:new(socket)
-do
-    local opcode, data = conn:recvWait(5)
-    if opcode == nil then
-        return gui.alert("Connection timed out", leave_to_menu)
-    elseif opcode == remp.OPCODE_SERVER then
-        server_uuid = data.uuid
-        conn:send(remp.OPCODE_JOIN, {
-            uuid=remp_client:get_login(data.uuid),
-            username=connect.username
-        })
-    else
-        debug.error("expected OPCODE_SERVER, got "..opcode)
-        conn:close()
-    end
-end
-
-local function perform_players(data)
-    for _, pdata in ipairs(data) do
-        local pid = pdata[1]
-        if pdata[2] then
-            player.create("", pid)
-            player.set_name(pid, pdata[3])
-
-            local x, y, z = unpack(pdata[4])
-            if not (math.abs(x) < 0.001 and 
-                    math.abs(z) < 0.001 and math.abs(y-100) < 0.001) then
-                player.set_pos(pid, x, y, z)
-            end
-            player.set_rot(pid, unpack(pdata[5]))
-            player.set_loading_chunks(pid, false)
+    time.post_runnable(function()
+        if world.is_open() then
+            app.close_world(false)
         else
-            player.delete(pid)
+            app.reset_content()
+            menu:reset()
+            menu.page = "main"
         end
-    end
+    end)
 end
 
-local chunks_data = {}
-while socket:is_alive() do
-    local opcode, data = conn:recvWait(5)
-    if not opcode then
-        return gui.alert("Connection refused", leave_to_menu)
-    end
-    if opcode == remp.OPCODE_WORLD then
-        local generator, seed, packs, pid, uuid, daytime = unpack(data)
-        remp_client:save_login(server_uuid, uuid)
-
-        conn.pid = pid
-        local_player = pid
-
-        app.reset_content()
-        app.config_packs(packs)
-        app.load_content()
-
-        app.new_world("", tostring(seed), generator, pid)
-        player.set_loading_chunks(pid, false)
-        time.post_runnable(function ()
-            world.set_day_time(daytime)
-        end)
-    elseif opcode == remp.OPCODE_CHUNK then
-        table.insert(chunks_data, data)
-        remp_client:mark_chunk_loaded(util.get_chunk(data[1], data[2]))
-    elseif opcode == remp.OPCODE_PLAYERS then
-        perform_players(data)
-        player.set_loading_chunks(local_player, true)
-        break
-    else
-        debug.warning(
-            string.format("unhandled packet %s %s", opcode, json.tostring(data)))
-    end
-    ::continue::
-    app.tick()
+if not status then
+    debug.error("Connection error: "..conn)
+    gui.alert("Connection error: "..conn, leave_to_menu)
+    return
 end
 
-if not world.is_open() then
-    gui.alert("Connection refused", leave_to_menu)
+status, chunks_data = pcall(handshake.run, handshake, app, conn)
+if not status then
+    gui.alert(chunks_data, leave_to_menu)
     return
 end
 
@@ -138,14 +43,25 @@ gui_util.add_page_dispatcher(function(name, args)
 end)
 
 -- modules will reset on world load
-util  = require "remp:util"
+util = require "remp:util"
 remp_client = require "remp:client"
 remp_client:init(conn)
-
-local pid = hud.get_player()
+players = require "remp:client/players"
 
 local ping_id = 0
 local last_ping = 0
+
+console.add_command(
+    "ping",
+    "Calculate packet roundtrip latency including processing-related delays",
+    function ()
+        last_ping = time.uptime()
+        ping_id = ping_id + 1
+        remp_client:ping(ping_id)
+    end
+)
+
+local pid = hud.get_player()
 
 local function world_loop()
     local tickid = 0
@@ -156,18 +72,13 @@ local function world_loop()
         if tickid % 2 == 0 then
             remp_client:movement(pid)
         end
-        if time.uptime() - last_ping > 2.0 then
-            last_ping = time.uptime()
-            ping_id = ping_id + 1
-            remp_client:ping(ping_id)
-        end
     end
 end
 
 local world_co = coroutine.create(world_loop)
 local exited = false
 
-while socket:is_alive() do
+while conn.socket:is_alive() do
     app.tick()
     if not world.is_open() then
         remp_client:leave()
@@ -214,7 +125,7 @@ while socket:is_alive() do
                 entity.skeleton:set_interpolated(true)
             end
         elseif opcode == remp.OPCODE_PLAYERS then
-            perform_players(data)
+            players:apply(data)
         elseif opcode == remp.OPCODE_BLOCK_EVENT then
             local pid = data[1]
             local x, y, z = data[2], data[3], data[4]
@@ -241,7 +152,7 @@ while socket:is_alive() do
             end
         elseif opcode == remp.OPCODE_PING then
             if data[1] == ping_id then
-                debug.log(string.format("ping: %s",
+                console.log(string.format("ping: %s ms",
                     math.ceil((time.uptime() - last_ping) * 1000)))
             else
                 debug.warning(string.format(
@@ -252,6 +163,7 @@ while socket:is_alive() do
                 string.format("unhandled packet %s %s", opcode, json.tostring(data)))
         end
     end
+
     if world_co then
         local success, err = coroutine.resume(world_co)
         if not success then
